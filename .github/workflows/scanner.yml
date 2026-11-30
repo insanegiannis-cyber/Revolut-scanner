@@ -25,6 +25,7 @@ jobs:
       - run: pip install yfinance pandas numpy
       - run: python scanner_alerts.py
         env:
+          SCAN_TEST: ${{ github.event_name == 'workflow_dispatch' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       - uses: actions/cache/save@v4
