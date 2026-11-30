@@ -1,0 +1,88 @@
+import os, json, time, urllib.request, urllib.parse
+from pathlib import Path
+import pandas as pd
+import numpy as np
+import yfinance as yf
+
+ASSETS={'Μετοχές': 'AAPL MSFT NVDA AMZN GOOGL TSLA META AMD KO JPM AVGO ORCL CRM ADBE NFLX INTC QCOM TXN MU ARM ASML TSM IBM CSCO NOW PLTR UBER SHOP SPOT SNOW PANW CRWD NET DDOG MDB TEAM ZS FTNT WDAY SAP DELL HPQ HPE SMCI AMAT LRCX KLAC ADI MRVL NXPI ON MCHP WMT COST TGT HD LOW MCD SBUX NKE DIS CMCSA PEP PG CL KMB MDLZ GIS K DPZ YUM CMG EL UL JNJ PFE MRK ABBV LLY UNH CVS ABT TMO DHR BMY AMGN GILD VRTX REGN ISRG MDT SYK BSX BAC WFC C GS MS BLK SCHW V MA AXP PYPL COF USB PNC BRK-B XOM CVX COP SLB OXY EOG MPC VLO CAT DE GE HON RTX LMT NOC BA UPS FDX UNP CSX NSC GM F RIVN LCID SOFI HOOD RKLB ASTS IONQ RGTI HIMS DUOL ROKU SNAP PINS ETSY AFRM UPST CELH CAVA ELF', 'ETF': 'VWCE.DE SXR8.DE EUNL.DE VUSA.L VUAA.DE IUSQ.DE SPYI.DE IS3N.DE IWDA.L SWDA.L CSPX.L VWRL.L VWRL.AS VUSA.AS VUAA.L VHVE.L VFEA.L IEMA.L IUSN.DE ZPRV.DE ZPRX.DE IQQH.DE IQQQ.DE EXSA.DE EXS1.DE EUNK.DE MEUD.PA CNDX.L SXRV.DE IUIT.L IUIT.DE XDWT.DE XDWD.DE XMME.DE XESC.DE XG7S.DE EUNA.DE AGGH.L VAGF.DE VAGE.L IBGS.L IBTS.L IBCI.DE IUS3.DE IQQ0.DE IQQ6.DE IQQE.DE IQQP.DE ISPA.DE FUSD.L FUSI.DE', 'Crypto': 'BTC-EUR ETH-EUR SOL-EUR XRP-EUR ADA-EUR DOGE-EUR LINK-EUR AVAX-EUR BNB-EUR DOT-EUR LTC-EUR BCH-EUR XLM-EUR HBAR-EUR TRX-EUR TON-EUR SUI-EUR APT-EUR NEAR-EUR ATOM-EUR ALGO-EUR FIL-EUR ICP-EUR ETC-EUR UNI-EUR AAVE-EUR MKR-EUR LDO-EUR ARB-EUR OP-EUR POL-EUR INJ-EUR SEI-EUR TIA-EUR RUNE-EUR STX-EUR IMX-EUR GRT-EUR FET-EUR RENDER-EUR THETA-EUR VET-EUR EGLD-EUR FLOW-EUR XTZ-EUR EOS-EUR KAVA-EUR MINA-EUR ZEC-EUR DASH-EUR XMR-EUR KSM-EUR COMP-EUR SNX-EUR CRV-EUR SUSHI-EUR YFI-EUR 1INCH-EUR BAT-EUR ZRX-EUR ENJ-EUR CHZ-EUR MANA-EUR SAND-EUR AXS-EUR GALA-EUR APE-EUR PEPE-EUR SHIB-EUR BONK-EUR FLOKI-EUR WIF-EUR BOME-EUR JUP-EUR PYTH-EUR JTO-EUR ORDI-EUR SATS-EUR WLD-EUR STRK-EUR ZK-EUR ZRO-EUR ENA-EUR ONDO-EUR PENDLE-EUR ETHFI-EUR EIGEN-EUR WOO-EUR DYDX-EUR GMX-EUR CAKE-EUR RPL-EUR LPT-EUR AUDIO-EUR ANKR-EUR SKL-EUR COTI-EUR BAND-EUR API3-EUR UMA-EUR OCEAN-EUR NMR-EUR BAL-EUR LRC-EUR ENS-EUR MASK-EUR ACH-EUR AMP-EUR STORJ-EUR GLM-EUR SFP-EUR C98-EUR MAGIC-EUR RARE-EUR BLUR-EUR LOOKS-EUR ILV-EUR YGG-EUR RON-EUR PIXEL-EUR PORTAL-EUR BIGTIME-EUR PRIME-EUR BEAM-EUR SUPER-EUR ASTR-EUR ROSE-EUR CKB-EUR ONE-EUR ZIL-EUR IOTA-EUR QTUM-EUR NEO-EUR GAS-EUR ICX-EUR WAVES-EUR AR-EUR KDA-EUR RVN-EUR ERG-EUR HNT-EUR MOBILE-EUR AKT-EUR DYM-EUR SAGA-EUR ALT-EUR MANTA-EUR METIS-EUR CFX-EUR CORE-EUR AXL-EUR WAXP-EUR', 'Εμπορεύματα': 'IGLN.L SGLN.L 4GLD.DE SGLD.L PHAU.L PHAG.L SSLN.L CRUD.L NGAS.L AIGC.L'}
+
+H={'Βραχυπρόθεσμα':('1mo','1h',12,48,24),'Μεσοπρόθεσμα':('2y','1d',20,50,20),'Μακροπρόθεσμα':('5y','1wk',20,52,12)}
+
+def indicators(d,f,l):
+    c=d.Close; delta=c.diff(); g=delta.clip(lower=0).ewm(alpha=1/14,adjust=False,min_periods=14).mean(); loss=(-delta.clip(upper=0)).ewm(alpha=1/14,adjust=False,min_periods=14).mean(); r=(100-100/(1+g/loss.replace(0,np.nan))).mask((loss==0)&(g>0),100).mask((loss==0)&(g==0),50)
+    a=c.rolling(f).mean(); b=c.rolling(l).mean(); m=c.ewm(span=12,adjust=False).mean()-c.ewm(span=26,adjust=False).mean(); sig=m.ewm(span=9,adjust=False).mean(); atr=pd.concat([d.High-d.Low,(d.High-c.shift()).abs(),(d.Low-c.shift()).abs()],axis=1).max(axis=1).rolling(14).mean(); v=d.Volume/d.Volume.rolling(20).mean().replace(0,np.nan)
+    score=(50+15*np.tanh((c/b-1)*12)+12*np.tanh((a/b-1)*20)+10*np.tanh((m-sig)/atr.replace(0,np.nan)*3)+8*(1-(r-55).abs()/45).clip(0,1)-8*(r>75)-8*(r<30)+5*np.tanh(v.fillna(1)-1)).clip(0,100)
+    return pd.DataFrame({'Τιμή':c,'ΜΟ γρήγορος':a,'ΜΟ αργός':b,'RSI':r,'ATR':atr,'Όγκος':v,'Score':score,'MACD':m-sig}).dropna(subset=['Score','ATR','RSI'])
+
+def currency(s,cat):
+    if cat=='Crypto' or s.endswith('.DE'): return 'EUR'
+    if s.endswith('.L'): return 'GBp/GBP (έλεγχος)'
+    if cat=='Μετοχές' and '.' not in s: return 'USD'
+    return 'νόμισμα πηγής'
+
+NAMES=dict(zip('AAPL MSFT NVDA AMZN GOOGL TSLA META AMD KO JPM VWCE.DE SXR8.DE EUNL.DE VUSA.L BTC-EUR ETH-EUR SOL-EUR XRP-EUR ADA-EUR DOGE-EUR LINK-EUR AVAX-EUR'.split(), ['Apple','Microsoft','Nvidia','Amazon','Alphabet','Tesla','Meta','AMD','Coca-Cola','JPMorgan','Vanguard FTSE All-World','iShares Core S&P 500','iShares Core MSCI World','Vanguard S&P 500','Bitcoin','Ethereum','Solana','XRP','Cardano','Dogecoin','Chainlink','Avalanche']))
+
+NAMES['IS3N.DE']='iShares Core MSCI Emerging Markets IMI Acc ETF (Revolut: IS3N)'
+
+def timing(r,z):
+    p=r['price']; a=r['atr']; ma=float(z['ΜΟ γρήγορος'].iloc[-1]); prior=z['Τιμή'].iloc[-21:-1]
+    if len(prior)<20 or not np.isfinite(a) or a<=0: return 'Ανεπαρκή δεδομένα',None,None
+    lo=float(prior.min()); hi=float(prior.max()); bottom=max(0,ma-0.5*a); top=ma+0.5*a
+    if r['h']=='Μακροπρόθεσμα': return 'Θεμελιώδης έλεγχος / σταδιακή επένδυση προς εξέταση',None,None
+    if not r['trend'] or r['risk']>8: return 'Αναμονή — ασθενής τάση ή υψηλή μεταβλητότητα',bottom,top
+    if r['rsi']>=70 or p>ma+2*a: return 'Αναμονή — τιμή εκτεταμένη, παρακολούθησε επιστροφή στη ζώνη',bottom,top
+    if p>hi and r['volume']>=1.5 and r['macd'] and r['score']>=75: return 'Επιβεβαιωμένη τεχνική διάσπαση στην τελευταία μπάρα — έλεγξε νέα τιμή',hi,hi+0.5*a
+    if bottom<=p<=top and signal(r).startswith('🟢') and p>float(z['Τιμή'].iloc[-2]): return 'Ζώνη εισόδου προς εξέταση — έλεγξε νέα τιμή',bottom,top
+    return 'Αναμονή — δεν έχει επιβεβαιωθεί είσοδος',bottom,top
+
+def signal(r):
+    if r['score']>=75 and r['trend'] and r['macd'] and 45<=r['rsi']<=70 and r['risk']<=5 and np.isfinite(r['volume']) and r['volume']>=0.8:
+        return '🟢 Αξίζει εξέταση'
+    if r['score']<45 or r['risk']>8 or r['rsi']>80:
+        return '🔴 Αυξημένη προσοχή'
+    return '🟡 Αναμονή'
+
+def closed(d,i):
+    if d.empty: return d
+    # Conservatively omit latest bar, even if already closed.
+    return d.iloc[:-1]
+
+def send(message):
+    token=os.environ['TELEGRAM_BOT_TOKEN']; chat=os.environ['TELEGRAM_CHAT_ID']
+    try:
+        req=urllib.request.Request('https://api.telegram.org/bot'+token+'/sendMessage',data=urllib.parse.urlencode({'chat_id':chat,'text':message}).encode())
+        with urllib.request.urlopen(req,timeout=20) as response:
+            if not json.load(response).get('ok'): raise RuntimeError()
+    except Exception:
+        raise RuntimeError('Telegram delivery failed; check secrets') from None
+
+def main():
+    path=Path('alert_state.json'); state=json.loads(path.read_text()) if path.exists() else {}
+    universe=[(cat,s) for cat,ss in ASSETS.items() for s in ss.split()]
+    # Rotate through four batches to limit requests; each title roughly hourly.
+    batch=int(time.time()//900)%4; universe=universe[batch::4]
+    successes=0; candidates=[]
+    for cat,s in universe:
+        for h in ('Βραχυπρόθεσμα','Μεσοπρόθεσμα'):
+            try:
+                p,i,f,l,_=H[h]; t=yf.Ticker(s); d=closed(t.history(period=p,interval=i,auto_adjust=True,timeout=10),i); z=indicators(d,f,l); x=z.iloc[-1]; price=float(x['Τιμή']); atr=float(x.ATR)
+                stamp=pd.Timestamp(z.index[-1]); stamp=stamp.tz_localize('UTC') if stamp.tzinfo is None else stamp.tz_convert('UTC'); age=(pd.Timestamp.now(tz='UTC')-stamp).total_seconds()/3600
+                successes+=1
+                if age<0 or age>(3 if i=='1h' else 36): continue
+                r=dict(h=h,price=price,atr=atr,risk=atr/price*100,score=float(x.Score),rsi=float(x.RSI),trend=price>x['ΜΟ αργός'],macd=x.MACD>0,volume=float(x['Όγκος']))
+                status,lo,hi=timing(r,z)
+                if not signal(r).startswith('🟢') or not status.startswith(('Επιβεβαιωμένη','Ζώνη εισόδου')): continue
+                if not lo<=price<=hi: continue
+                key=s+'|'+h; previous=state.get(key,{}); now=time.time()
+                if previous.get('bar')==str(stamp) or now-previous.get('sent',0)<86400: continue
+                unit=t.history_metadata.get('currency')
+                if not unit: continue
+                message=f'🟢 Δοκιμαστικό τεχνικό σήμα\n{NAMES.get(s,s)} ({s}) · {cat}\n{h}\nΤιμή κλεισίματος: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {price-2*atr:.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\n{status}\nΈλεγξε τρέχουσα τιμή και διαθεσιμότητα στη Revolut. Μη επικυρωμένο σήμα, για εικονική δοκιμή.'
+                candidates.append((r['score'],key,str(stamp),message))
+            except Exception as e: print(f'Skipped {s} {h}: {type(e).__name__}')
+    for _,key,bar,message in sorted(candidates,reverse=True)[:5]:
+        send(message); state[key]={'bar':bar,'sent':time.time()}; path.write_text(json.dumps(state))
+    path.write_text(json.dumps(state)); print(f'Completed {successes} analyses; {len(candidates)} candidates')
+    if not successes: raise RuntimeError('No market data available')
+
+if __name__=='__main__': main()
