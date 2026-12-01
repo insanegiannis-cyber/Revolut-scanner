@@ -120,7 +120,31 @@ def paper_update(state, rates):
 def paper_summary(book):
     closed_trades=book['closed']; wins=sum(x['pnl']>0 for x in closed_trades)
     equity=book['cash']+sum(p.get('value',p['budget']) for p in book['positions'].values())
-    return (f'\n\n📈 Εικονικό χαρτοφυλάκιο V8\nΜετρητά: {book["cash"]:.2f} €\nΕνδεικτική αξία: {equity:.2f} €\nΑνοικτές: {sum(p["status"]=="open" for p in book["positions"].values())}\nΣε αναμονή: {sum(p["status"]=="pending" for p in book["positions"].values())}\nΚλεισμένες: {len(closed_trades)}\nΚαθαρό πραγματοποιημένο αποτέλεσμα: {sum(x["pnl"] for x in closed_trades):+.2f} €\nΕπιτυχία: '+(f'{wins/len(closed_trades):.1%}' if closed_trades else '—'))
+    return (f'\n\n📈 Εικονικό χαρτοφυλάκιο V9\nΜετρητά: {book["cash"]:.2f} €\nΕνδεικτική αξία: {equity:.2f} €\nΑνοικτές: {sum(p["status"]=="open" for p in book["positions"].values())}\nΣε αναμονή: {sum(p["status"]=="pending" for p in book["positions"].values())}\nΚλεισμένες: {len(closed_trades)}\nΚαθαρό πραγματοποιημένο αποτέλεσμα: {sum(x["pnl"] for x in closed_trades):+.2f} €\nΕπιτυχία: '+(f'{wins/len(closed_trades):.1%}' if closed_trades else '—'))
+
+def market_status(cat, source):
+    if cat == 'Crypto':
+        return '24/7 (όχι επιβεβαίωση Revolut)', True
+    try:
+        import exchange_calendars as xc
+        suffix=source.rsplit('.',1)[-1] if '.' in source else ''
+        exchange={'DE':'XETR','L':'XLON','AS':'XAMS','PA':'XPAR'}.get(suffix,'XNYS' if cat=='Μετοχές' and not suffix else None)
+        if exchange is None: return 'Άγνωστο χρηματιστήριο', False
+        cal=xc.get_calendar(exchange)
+        minute=pd.Timestamp.now(tz='UTC').floor('min')
+        return ('Ανοιχτή',True) if cal.is_open_on_minute(minute) else ('Κλειστή · επόμενο άνοιγμα '+str(cal.next_open(minute).tz_convert('Europe/Athens')),False)
+    except Exception:
+        return 'Ωράριο μη επιβεβαιωμένο',False
+
+def revolut_details(symbol, price, atr):
+    availability='Είχε επιβεβαιωθεί χειροκίνητα — έλεγξε ξανά' if symbol=='SUSHI-EUR' else 'Μη επιβεβαιωμένο'
+    qty=100/1.005/price
+    target=qty*(price+3*atr)*.995-100
+    stop=qty*max(0,price-2*atr)*.995-100
+    return (f'\nRevolut: {availability}'
+            f'\nΕικονικά 100 € · υπόθεση κόστους 0,5% ανά πλευρά'
+            f'\nΣτόχος καθαρά: {target:+.2f} € · Stop: {stop:+.2f} €'
+            '\nΌχι πραγματική χρέωση Standard. Έλεγξε προμήθεια, spread και FX στην εφαρμογή.')
 
 def main():
     path=Path('alert_state.json')
@@ -132,6 +156,9 @@ def main():
     book=paper_update(state,rates)
     path.write_text(json.dumps(state,ensure_ascii=False))
     tracked=state.get('_tracked',{})
+    waiting=state.setdefault('_market_wait_v9',{})
+    waiting={k:v for k,v in waiting.items() if time.time()-v['seen']<7*86400}
+    state['_market_wait_v9']=waiting
     names=state.get('_names',{})
     def label(s,source):
         if s not in names:
@@ -155,7 +182,7 @@ def main():
     base=[(cat,s,h) for cat,s in universe[batch::4] for h in H]
     active=sorted(((k,v) for k,v in tracked.items() if time.time()-v.get('seen',0)<86400),key=lambda kv:kv[1].get('checked',0))[:12]
     extra=[(v['cat'],k.split('|')[0],k.split('|')[1]) for k,v in active]
-    for cat,s,h in dict.fromkeys(extra+base):
+    for cat,s,h in dict.fromkeys([(v['cat'],k.split('|')[0],k.split('|')[1]) for k,v in list(waiting.items())[:12]]+extra+base):
             period,i,f,l,_=H[h]
             try:
                 raw,unit,source=fetch(s,cat,period,i)
@@ -193,6 +220,13 @@ def main():
                         reason=status if not status.startswith('Επιβεβαιωμένη') else 'Διάσπαση εκτός ενδεικτικής ζώνης — αναμονή'
                         watchlist.append((r['score'],cat,f"🟡 {label(s,source)} ({source}) · {h}\nΚλείσιμο: {price:.6g} {unit} · Score {r['score']:.0f}\nΖώνη αναφοράς: {lo:.6g}–{hi:.6g} {unit}\nΜπάρα UTC: {stamp}\n{reason}"+details(price,lo,hi,unit,source)))
                     continue
+                market,opened=market_status(cat,source)
+                if not opened:
+                    if key not in waiting:
+                        send(f'🟡 V9 — {s}: {market}\nΑναμονή νέου ελέγχου.')
+                        waiting[key]={'cat':cat,'seen':time.time()}
+                    continue
+                reopened=key in waiting
                 # Avoid actionable alerts from closed equity sessions: require a recent hourly bar.
                 if cat!='Crypto':
                     recent,_,_=fetch(s,cat,'1mo','1h')
@@ -200,8 +234,9 @@ def main():
                         stats['rejected']+=1; continue
                 key=s+'|'+h
                 if state.get(key,{}).get('bar')==str(stamp) or time.time()-state.get(key,{}).get('sent',0)<86400: continue
-                message=f'🟢 V8 — Τεχνικό σήμα για εικονική δοκιμή\n{label(s,source)} ({source}) · {cat}\n{h} · Yahoo Finance {source}\nΚλείσιμο: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {max(0,price-2*atr):.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\nΈλεγξε νέα τιμή και διαθεσιμότητα στη Revolut. Δεν είναι εντολή αγοράς.'
-                message+=details(price,lo,hi,unit,source)
+                message=f'🟢 V9 — Τεχνικό σήμα για εικονική δοκιμή\n{label(s,source)} ({source}) · {cat}\n{h} · Yahoo Finance {source}\nΚλείσιμο: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {max(0,price-2*atr):.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\nΈλεγξε νέα τιμή και διαθεσιμότητα στη Revolut. Δεν είναι εντολή αγοράς.'
+                message+=details(price,lo,hi,unit,source)+f'\nΑγορά: {market}'+revolut_details(s,price,atr)
+                if reopened: message='Επανέλεγχος μετά το άνοιγμα\n'+message
                 if previous_watch: message='🟡 → 🟢 Επανέλεγχος λίστας παρακολούθησης\n'+message
                 candidates.append((r['score'],key,str(stamp),message,dict(key=key,source=source,unit=unit,price=price,bar=str(stamp),lo=lo,hi=hi,stop=max(0,price-2*atr),target=price+3*atr)))
             except Exception as e:
@@ -213,6 +248,7 @@ def main():
             message+='\n🧪 Δέσμευση 100 € για εικονική είσοδο στην επόμενη διαθέσιμη ωριαία μπάρα, μόνο εντός ζώνης.'
         send(message); stats['sent']+=1; state[key]={'bar':bar,'sent':time.time()}
         tracked.pop(key,None)
+        waiting.pop(key,None)
         state['_paper']=(state.get('_paper',[])+[record])[-500:]
         state['_history']=(state.get('_history',[])+[dict(key=key,bar=bar,message=message)])[-500:]
         path.write_text(json.dumps(state,ensure_ascii=False))
@@ -220,7 +256,7 @@ def main():
     state['_names']=names
     state['_next_batch']=(batch+1)%4
     local=pd.Timestamp.now(tz='Europe/Athens'); day=str(local.date())
-    summary='📊 Investment Scanner V8 — Σύνοψη τελευταίας σάρωσης\n'+f'Ομάδα: {batch+1}/4\n'+'\n'.join(f'{label}: {stats[k]}' for k,label in [('analyses','Αναλύσεις'),('failed','Αποτυχίες'),('stale','Παλαιά δεδομένα'),('rejected','Απορρίψεις'),('watch','Μακροπρόθεσμα προς έρευνα'),('fallback','Εναλλακτικό USD'),('sent','Σήματα')])
+    summary='📊 Investment Scanner V9 — Σύνοψη τελευταίας σάρωσης\n'+f'Ομάδα: {batch+1}/4\n'+'\n'.join(f'{label}: {stats[k]}' for k,label in [('analyses','Αναλύσεις'),('failed','Αποτυχίες'),('stale','Παλαιά δεδομένα'),('rejected','Απορρίψεις'),('watch','Μακροπρόθεσμα προς έρευνα'),('fallback','Εναλλακτικό USD'),('sent','Σήματα')])
     summary+=f'\nΛίστα παρακολούθησης: {len(state["_tracked"])}\nΚαταγεγραμμένα σήματα: {len(state.get("_paper",[]))}'
     summary+=paper_summary(book)
     print(summary)
@@ -229,7 +265,7 @@ def main():
         for category in ASSETS:
             entries=sorted((x for x in watchlist if x[1]==category),reverse=True)[:3]
             if entries:
-                send('📋 V8 — '+category+' · ομάδα '+str(batch+1)+'/4\n\n'+'\n\n'.join(x[2] for x in entries)+'\n\nΤιμές κλεισίματος Yahoo Finance, όχι ζωντανές τιμές Revolut. Δεν αποτελεί εντολή αγοράς.')
+                send('📋 V9 — '+category+' · ομάδα '+str(batch+1)+'/4\n\n'+'\n\n'.join(x[2] for x in entries)+'\n\nΤιμές κλεισίματος Yahoo Finance, όχι ζωντανές τιμές Revolut. Δεν αποτελεί εντολή αγοράς.')
         if os.getenv('SCAN_TEST')!='true': state['_morning']=day
     path.write_text(json.dumps(state,ensure_ascii=False))
     if not stats['analyses']: raise RuntimeError('No market data available')

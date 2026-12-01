@@ -1,0 +1,26 @@
+name: V9 tests
+on:
+  push:
+    branches: [investment-v9]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pandas numpy yfinance exchange-calendars
+      - run: python -m py_compile scanner_alerts.py
+      - run: |
+          python - <<'PY'
+          import scanner_alerts as s
+          assert s.market_status('Crypto','BTC-EUR')[1]
+          assert not s.market_status('ETF','UNKNOWN.XX')[1]
+          assert 'μη επιβεβαιωμένο' not in s.market_status('ETF','VWCE.DE')[0]
+          assert 'Στόχος καθαρά' in s.revolut_details('SUSHI-EUR',100,2)
+          print('Smoke tests passed')
+          PY

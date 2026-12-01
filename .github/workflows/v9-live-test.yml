@@ -1,0 +1,42 @@
+name: V9 live integration test
+on:
+  push:
+    branches: [investment-v9]
+    paths: ['.github/workflows/v9-live-test.yml']
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pandas numpy yfinance exchange-calendars
+      - name: Isolated market scan
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python - <<'PY'
+          import scanner_alerts as s
+          import tempfile, os
+          s.ASSETS={'Μετοχές':'AAPL MSFT NVDA AMZN','ETF':'VWCE.DE SXR8.DE EUNL.DE VUSA.L','Crypto':'BTC-EUR ETH-EUR SOL-EUR SUSHI-EUR'}
+          real_send=s.send
+          messages=[]
+          s.send=lambda message: messages.append(message)
+          os.environ['SCAN_TEST']='true'
+          with tempfile.TemporaryDirectory() as d:
+              os.chdir(d)
+              s.main()
+              import json
+              with open('alert_state.json') as f: state=json.load(f)
+              assert '_portfolio_v8' in state
+              assert messages
+          assert s.market_status('Crypto','BTC-EUR')[1]
+          assert 'Στόχος καθαρά' in s.revolut_details('BTC-EUR',100,2)
+          real_send('🧪 V9 TEST — Η δοκιμαστική σάρωση Yahoo Finance ολοκληρώθηκε. Δεν είναι επενδυτικό σήμα. Η V8 παραμένει ενεργή.')
+          print('Integration test passed')
+          PY
