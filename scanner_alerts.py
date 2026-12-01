@@ -83,6 +83,45 @@ def fx_rates():
     if 'GBP' in rates: rates['GBp']=rates['GBP']/100; rates['GBX']=rates['GBP']/100
     return rates
 
+
+def paper_update(state, rates):
+    book=state.setdefault('_portfolio_v8', {'cash':1000.0,'positions':{},'closed':[]})
+    for key,pos in list(book['positions'].items()):
+        try:
+            t=yf.Ticker(pos['source'])
+            raw=t.history(period='1mo',interval='1h',auto_adjust=False,timeout=10)
+            if t.history_metadata.get('currency')!=pos['unit'] or pos['unit'] not in rates: continue
+            d=closed(raw,'1h')
+            for stamp,row in d.iterrows():
+                stamp=pd.to_datetime(stamp,utc=True)
+                if stamp < pd.Timestamp(pos['after']) or stamp <= pd.Timestamp(pos['last']): continue
+                op,high,low,close=map(float,[row.Open,row.High,row.Low,row.Close])
+                if not all(np.isfinite(v) and v>0 for v in (op,high,low,close)): continue
+                rate=rates[pos['unit']]
+                if pos['status']=='pending':
+                    if op < pos['lo'] or op > pos['hi'] or op <= pos['stop'] or op >= pos['target']:
+                        book['cash']+=pos['budget']; del book['positions'][key]; break
+                    pos.update(status='open',entry=op,qty=pos['budget']/1.005/(op*rate),entry_bar=str(stamp))
+                pos['last']=str(stamp)
+                pos['value']=pos['qty']*close*rate*.995
+                reason=None
+                if op<=pos['stop']: reason,exit_price='Stop',op
+                elif op>=pos['target']: reason,exit_price='Στόχος',op
+                elif low<=pos['stop']: reason,exit_price='Stop',pos['stop']
+                elif high>=pos['target']: reason,exit_price='Στόχος',pos['target']
+                if reason:
+                    proceeds=pos['qty']*exit_price*rate*.995
+                    book['cash']+=proceeds
+                    book['closed'].append(dict(key=key,pnl=proceeds-pos['budget'],reason=reason,bar=str(stamp)))
+                    del book['positions'][key]; break
+        except Exception as e: print('Paper update:',key,type(e).__name__)
+    return book
+
+def paper_summary(book):
+    closed_trades=book['closed']; wins=sum(x['pnl']>0 for x in closed_trades)
+    equity=book['cash']+sum(p.get('value',p['budget']) for p in book['positions'].values())
+    return (f'\n\n📈 Εικονικό χαρτοφυλάκιο V8\nΜετρητά: {book["cash"]:.2f} €\nΕνδεικτική αξία: {equity:.2f} €\nΑνοικτές: {sum(p["status"]=="open" for p in book["positions"].values())}\nΣε αναμονή: {sum(p["status"]=="pending" for p in book["positions"].values())}\nΚλεισμένες: {len(closed_trades)}\nΚαθαρό πραγματοποιημένο αποτέλεσμα: {sum(x["pnl"] for x in closed_trades):+.2f} €\nΕπιτυχία: '+(f'{wins/len(closed_trades):.1%}' if closed_trades else '—'))
+
 def main():
     path=Path('alert_state.json')
     state=json.loads(path.read_text()) if path.exists() else {}
@@ -90,6 +129,8 @@ def main():
     batch=int(state.get('_next_batch',0))%4
     stats=dict(analyses=0,failed=0,stale=0,rejected=0,watch=0,sent=0,fallback=0)
     rates=fx_rates()
+    book=paper_update(state,rates)
+    path.write_text(json.dumps(state,ensure_ascii=False))
     tracked=state.get('_tracked',{})
     names=state.get('_names',{})
     def label(s,source):
@@ -159,13 +200,17 @@ def main():
                         stats['rejected']+=1; continue
                 key=s+'|'+h
                 if state.get(key,{}).get('bar')==str(stamp) or time.time()-state.get(key,{}).get('sent',0)<86400: continue
-                message=f'🟢 V7.2 — Τεχνικό σήμα για εικονική δοκιμή\n{label(s,source)} ({source}) · {cat}\n{h} · Yahoo Finance {source}\nΚλείσιμο: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {max(0,price-2*atr):.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\nΈλεγξε νέα τιμή και διαθεσιμότητα στη Revolut. Δεν είναι εντολή αγοράς.'
+                message=f'🟢 V8 — Τεχνικό σήμα για εικονική δοκιμή\n{label(s,source)} ({source}) · {cat}\n{h} · Yahoo Finance {source}\nΚλείσιμο: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {max(0,price-2*atr):.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\nΈλεγξε νέα τιμή και διαθεσιμότητα στη Revolut. Δεν είναι εντολή αγοράς.'
                 message+=details(price,lo,hi,unit,source)
                 if previous_watch: message='🟡 → 🟢 Επανέλεγχος λίστας παρακολούθησης\n'+message
-                candidates.append((r['score'],key,str(stamp),message,dict(key=key,source=source,unit=unit,price=price,bar=str(stamp))))
+                candidates.append((r['score'],key,str(stamp),message,dict(key=key,source=source,unit=unit,price=price,bar=str(stamp),lo=lo,hi=hi,stop=max(0,price-2*atr),target=price+3*atr)))
             except Exception as e:
                 stats['failed']+=1; print(f'Skipped {s} {h}: {type(e).__name__}')
     for _,key,bar,message,record in sorted(candidates,key=lambda x:x[0],reverse=True)[:5]:
+        if record['unit'] in rates and book['cash']>=100 and len(book['positions'])<10 and not any(k.split('|')[0]==key.split('|')[0] for k in book['positions']):
+            book['cash']-=100
+            book['positions'][key]=dict(record,status='pending',budget=100.0,after=str(pd.Timestamp.now(tz='UTC')),last='1970-01-01T00:00:00+00:00')
+            message+='\n🧪 Δέσμευση 100 € για εικονική είσοδο στην επόμενη διαθέσιμη ωριαία μπάρα, μόνο εντός ζώνης.'
         send(message); stats['sent']+=1; state[key]={'bar':bar,'sent':time.time()}
         tracked.pop(key,None)
         state['_paper']=(state.get('_paper',[])+[record])[-500:]
@@ -175,15 +220,16 @@ def main():
     state['_names']=names
     state['_next_batch']=(batch+1)%4
     local=pd.Timestamp.now(tz='Europe/Athens'); day=str(local.date())
-    summary='📊 Investment Scanner V7.2 — Σύνοψη τελευταίας σάρωσης\n'+f'Ομάδα: {batch+1}/4\n'+'\n'.join(f'{label}: {stats[k]}' for k,label in [('analyses','Αναλύσεις'),('failed','Αποτυχίες'),('stale','Παλαιά δεδομένα'),('rejected','Απορρίψεις'),('watch','Μακροπρόθεσμα προς έρευνα'),('fallback','Εναλλακτικό USD'),('sent','Σήματα')])
+    summary='📊 Investment Scanner V8 — Σύνοψη τελευταίας σάρωσης\n'+f'Ομάδα: {batch+1}/4\n'+'\n'.join(f'{label}: {stats[k]}' for k,label in [('analyses','Αναλύσεις'),('failed','Αποτυχίες'),('stale','Παλαιά δεδομένα'),('rejected','Απορρίψεις'),('watch','Μακροπρόθεσμα προς έρευνα'),('fallback','Εναλλακτικό USD'),('sent','Σήματα')])
     summary+=f'\nΛίστα παρακολούθησης: {len(state["_tracked"])}\nΚαταγεγραμμένα σήματα: {len(state.get("_paper",[]))}'
+    summary+=paper_summary(book)
     print(summary)
     if os.getenv('SCAN_TEST')=='true' or (local.hour>=8 and state.get('_morning')!=day):
         send(summary)
         for category in ASSETS:
             entries=sorted((x for x in watchlist if x[1]==category),reverse=True)[:3]
             if entries:
-                send('📋 V7.2 — '+category+' · ομάδα '+str(batch+1)+'/4\n\n'+'\n\n'.join(x[2] for x in entries)+'\n\nΤιμές κλεισίματος Yahoo Finance, όχι ζωντανές τιμές Revolut. Δεν αποτελεί εντολή αγοράς.')
+                send('📋 V8 — '+category+' · ομάδα '+str(batch+1)+'/4\n\n'+'\n\n'.join(x[2] for x in entries)+'\n\nΤιμές κλεισίματος Yahoo Finance, όχι ζωντανές τιμές Revolut. Δεν αποτελεί εντολή αγοράς.')
         if os.getenv('SCAN_TEST')!='true': state['_morning']=day
     path.write_text(json.dumps(state,ensure_ascii=False))
     if not stats['analyses']: raise RuntimeError('No market data available')
