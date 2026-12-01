@@ -1,0 +1,46 @@
+name: V9.1 tests
+on:
+  push:
+    branches: [investment-v9.1]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pandas numpy yfinance exchange-calendars
+      - run: python -m py_compile scanner_alerts.py
+      - run: |
+          python - <<'PY'
+          import scanner_alerts as s
+          import pandas as pd
+          from unittest.mock import patch
+          from copy import deepcopy
+          now=pd.Timestamp.now(tz='UTC')
+          stamp=now.floor('h')-pd.Timedelta(hours=2)
+          class Ticker:
+              history_metadata={'currency':'EUR'}
+              def history(self,**kwargs):
+                  return pd.DataFrame({'Open':[self.op],'High':[110],'Low':[99],'Close':[105]},index=[stamp])
+          pos=dict(source='TEST',unit='EUR',status='pending',budget=100,after=str(stamp-pd.Timedelta(hours=1)),last='1970-01-01T00:00:00+00:00',lo=99,hi=101,stop=95,target=108)
+          original={'cash':900,'positions':{'TEST':pos},'closed':[]}
+          for op,expected in [(103,['cancel']),(100,['entry','exit'])]:
+              t=Ticker()
+              t.op=op
+              state={'_portfolio_v8':deepcopy(original)}
+              with patch.object(s.yf,'Ticker',return_value=t):
+                  book=s.paper_update(state,{'EUR':1})
+              assert [e['kind'] for e in state['_audit_v91']]==expected
+              assert not book['positions']
+              assert book['cash']==1000 if op==103 else book['cash']>1000
+          state={'_portfolio_v8':{'cash':850,'positions':{},'closed':[{'pnl':-150}]}}
+          assert s.paper_update(state,{})['cash']==850
+          s.audit(state,'exit','TEST',pnl=5)
+          report=s.weekly_report(state,state['_portfolio_v8'],now.tz_convert('Europe/Athens')+pd.Timedelta(days=7))
+          assert '+5.00' in report
+          print('V9.1 tests passed')
+          PY
