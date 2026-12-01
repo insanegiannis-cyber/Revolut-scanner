@@ -72,17 +72,50 @@ def fetch(s, cat, period, interval):
     return None,None,None
 
 
+def fx_rates():
+    rates={'EUR':1.0}
+    for unit in ('USD','GBP','CHF','CAD','JPY','HKD'):
+        try:
+            d=yf.Ticker(unit+'EUR=X').history(period='5d',interval='1d',timeout=8)
+            v=float(d.Close.dropna().iloc[-1])
+            if np.isfinite(v) and v>0: rates[unit]=v
+        except Exception: pass
+    if 'GBP' in rates: rates['GBp']=rates['GBP']/100; rates['GBX']=rates['GBP']/100
+    return rates
+
 def main():
     path=Path('alert_state.json')
     state=json.loads(path.read_text()) if path.exists() else {}
     universe=[(cat,s) for cat,ss in ASSETS.items() for s in ss.split()]
     batch=int(state.get('_next_batch',0))%4
     stats=dict(analyses=0,failed=0,stale=0,rejected=0,watch=0,sent=0,fallback=0)
+    rates=fx_rates()
+    tracked=state.get('_tracked',{})
+    names=state.get('_names',{})
+    def label(s,source):
+        if s not in names:
+            try:
+                info=yf.Ticker(source).get_info()
+                names[s]=info.get('longName') or info.get('shortName') or NAMES.get(s,s)
+            except Exception: return NAMES.get(s,s)
+        return names[s]
+    def details(price,lo,hi,unit,source):
+        out=f'\nΠηγή: {source}'
+        if unit in rates:
+            rate=rates[unit]; out+=f'\nΕνδεικτικά σε EUR: {price*rate:.6g}'
+            if lo is not None and hi is not None: out+=f' · Ζώνη {lo*rate:.6g}–{hi*rate:.6g}'
+        if lo is not None and hi is not None:
+            distance=(lo/price-1)*100 if price<lo else (hi/price-1)*100 if price>hi else 0
+            out+=f'\nΜεταβολή μέχρι τη ζώνη: {distance:+.2f}%'
+        return out
     candidates=[]
     watchlist=[]
     now=pd.Timestamp.now(tz='UTC')
-    for cat,s in universe[batch::4]:
-        for h,(period,i,f,l,_) in H.items():
+    base=[(cat,s,h) for cat,s in universe[batch::4] for h in H]
+    active=sorted(((k,v) for k,v in tracked.items() if time.time()-v.get('seen',0)<86400),key=lambda kv:kv[1].get('checked',0))[:12]
+    extra=[(v['cat'],k.split('|')[0],k.split('|')[1]) for k,v in active]
+    for cat,s,h in dict.fromkeys(extra+base):
+            period,i,f,l,_=H[h]
             try:
                 raw,unit,source=fetch(s,cat,period,i)
                 if raw is None: raise ValueError('missing prices')
@@ -98,16 +131,26 @@ def main():
                 if age<0 or age>limit: stats['stale']+=1; continue
                 r=dict(h=h,price=price,atr=atr,risk=atr/price*100,score=float(x.Score),rsi=float(x.RSI),trend=price>x['ΜΟ αργός'],macd=x.MACD>0,volume=float(x['Όγκος']))
                 status,lo,hi=timing(r,z)
+                key=s+'|'+h
+                previous_watch=key in tracked
+                if previous_watch: tracked[key]['checked']=time.time()
+                for record in state.get('_paper',[]):
+                    if record['key']==key and record['source']==source and record['unit']==unit and str(stamp)>record['bar']:
+                        record['latest_return_pct']=round((price/record['price']-1)*100,3)
+                        record['latest_bar']=str(stamp)
+                if h!='Μακροπρόθεσμα' and signal(r).startswith('🟢') and lo is not None and hi is not None:
+                    tracked[key]={'cat':cat,'seen':time.time(),'checked':time.time()}
+                elif previous_watch: tracked.pop(key,None)
                 if h=='Μακροπρόθεσμα':
                     if signal(r).startswith('🟢'):
                         stats['watch']+=1
-                        watchlist.append((r['score'],cat,f"🔵 {NAMES.get(s,s)} ({s}) · {h}\nΚλείσιμο: {price:.6g} {unit} · Score {r['score']:.0f}\nΜπάρα UTC: {stamp}\nΘετική τεχνική εικόνα — απαιτείται θεμελιώδης έλεγχος."))
+                        watchlist.append((r['score'],cat,f"🔵 {label(s,source)} ({source}) · {h}\nΚλείσιμο: {price:.6g} {unit} · Score {r['score']:.0f}\nΜπάρα UTC: {stamp}\nΘετική τεχνική εικόνα — απαιτείται θεμελιώδης έλεγχος."+details(price,None,None,unit,source)))
                     continue
                 if not signal(r).startswith('🟢') or not status.startswith(('Επιβεβαιωμένη','Ζώνη εισόδου')) or not lo<=price<=hi:
                     stats['rejected']+=1
                     if signal(r).startswith('🟢') and lo is not None and hi is not None:
                         reason=status if not status.startswith('Επιβεβαιωμένη') else 'Διάσπαση εκτός ενδεικτικής ζώνης — αναμονή'
-                        watchlist.append((r['score'],cat,f"🟡 {NAMES.get(s,s)} ({s}) · {h}\nΚλείσιμο: {price:.6g} {unit} · Score {r['score']:.0f}\nΖώνη αναφοράς: {lo:.6g}–{hi:.6g} {unit}\nΜπάρα UTC: {stamp}\n{reason}"))
+                        watchlist.append((r['score'],cat,f"🟡 {label(s,source)} ({source}) · {h}\nΚλείσιμο: {price:.6g} {unit} · Score {r['score']:.0f}\nΖώνη αναφοράς: {lo:.6g}–{hi:.6g} {unit}\nΜπάρα UTC: {stamp}\n{reason}"+details(price,lo,hi,unit,source)))
                     continue
                 # Avoid actionable alerts from closed equity sessions: require a recent hourly bar.
                 if cat!='Crypto':
@@ -116,24 +159,31 @@ def main():
                         stats['rejected']+=1; continue
                 key=s+'|'+h
                 if state.get(key,{}).get('bar')==str(stamp) or time.time()-state.get(key,{}).get('sent',0)<86400: continue
-                message=f'🟢 V7.1 — Τεχνικό σήμα για εικονική δοκιμή\n{NAMES.get(s,s)} ({s}) · {cat}\n{h} · Yahoo Finance {source}\nΚλείσιμο: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {max(0,price-2*atr):.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\nΈλεγξε νέα τιμή και διαθεσιμότητα στη Revolut. Δεν είναι εντολή αγοράς.'
-                candidates.append((r['score'],key,str(stamp),message))
+                message=f'🟢 V7.2 — Τεχνικό σήμα για εικονική δοκιμή\n{label(s,source)} ({source}) · {cat}\n{h} · Yahoo Finance {source}\nΚλείσιμο: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {max(0,price-2*atr):.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\nΈλεγξε νέα τιμή και διαθεσιμότητα στη Revolut. Δεν είναι εντολή αγοράς.'
+                message+=details(price,lo,hi,unit,source)
+                if previous_watch: message='🟡 → 🟢 Επανέλεγχος λίστας παρακολούθησης\n'+message
+                candidates.append((r['score'],key,str(stamp),message,dict(key=key,source=source,unit=unit,price=price,bar=str(stamp))))
             except Exception as e:
                 stats['failed']+=1; print(f'Skipped {s} {h}: {type(e).__name__}')
-    for _,key,bar,message in sorted(candidates,reverse=True)[:5]:
+    for _,key,bar,message,record in sorted(candidates,key=lambda x:x[0],reverse=True)[:5]:
         send(message); stats['sent']+=1; state[key]={'bar':bar,'sent':time.time()}
+        tracked.pop(key,None)
+        state['_paper']=(state.get('_paper',[])+[record])[-500:]
         state['_history']=(state.get('_history',[])+[dict(key=key,bar=bar,message=message)])[-500:]
         path.write_text(json.dumps(state,ensure_ascii=False))
+    state['_tracked']={k:v for k,v in tracked.items() if time.time()-v.get('seen',0)<86400}
+    state['_names']=names
     state['_next_batch']=(batch+1)%4
     local=pd.Timestamp.now(tz='Europe/Athens'); day=str(local.date())
-    summary='📊 Investment Scanner V7.1 — Σύνοψη τελευταίας σάρωσης\n'+f'Ομάδα: {batch+1}/4\n'+'\n'.join(f'{label}: {stats[k]}' for k,label in [('analyses','Αναλύσεις'),('failed','Αποτυχίες'),('stale','Παλαιά δεδομένα'),('rejected','Απορρίψεις'),('watch','Μακροπρόθεσμα προς έρευνα'),('fallback','Εναλλακτικό USD'),('sent','Σήματα')])
+    summary='📊 Investment Scanner V7.2 — Σύνοψη τελευταίας σάρωσης\n'+f'Ομάδα: {batch+1}/4\n'+'\n'.join(f'{label}: {stats[k]}' for k,label in [('analyses','Αναλύσεις'),('failed','Αποτυχίες'),('stale','Παλαιά δεδομένα'),('rejected','Απορρίψεις'),('watch','Μακροπρόθεσμα προς έρευνα'),('fallback','Εναλλακτικό USD'),('sent','Σήματα')])
+    summary+=f'\nΛίστα παρακολούθησης: {len(state["_tracked"])}\nΚαταγεγραμμένα σήματα: {len(state.get("_paper",[]))}'
     print(summary)
     if os.getenv('SCAN_TEST')=='true' or (local.hour>=8 and state.get('_morning')!=day):
         send(summary)
         for category in ASSETS:
             entries=sorted((x for x in watchlist if x[1]==category),reverse=True)[:3]
             if entries:
-                send('📋 V7.1 — '+category+' · ομάδα '+str(batch+1)+'/4\n\n'+'\n\n'.join(x[2] for x in entries)+'\n\nΤιμές κλεισίματος Yahoo Finance, όχι ζωντανές τιμές Revolut. Δεν αποτελεί εντολή αγοράς.')
+                send('📋 V7.2 — '+category+' · ομάδα '+str(batch+1)+'/4\n\n'+'\n\n'.join(x[2] for x in entries)+'\n\nΤιμές κλεισίματος Yahoo Finance, όχι ζωντανές τιμές Revolut. Δεν αποτελεί εντολή αγοράς.')
         if os.getenv('SCAN_TEST')!='true': state['_morning']=day
     path.write_text(json.dumps(state,ensure_ascii=False))
     if not stats['analyses']: raise RuntimeError('No market data available')
