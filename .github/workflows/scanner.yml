@@ -22,7 +22,7 @@ jobs:
           path: alert_state.json
           key: alert-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: alert-state-
-      - run: pip install yfinance pandas numpy
+      - run: pip install yfinance pandas numpy exchange-calendars
       - run: python scanner_alerts.py
         env:
           SCAN_TEST: ${{ github.event_name == 'workflow_dispatch' }}
