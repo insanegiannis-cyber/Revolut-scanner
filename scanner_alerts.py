@@ -44,8 +44,10 @@ def signal(r):
 
 def closed(d,i):
     if d.empty: return d
-    # Conservatively omit latest bar, even if already closed.
-    return d.iloc[:-1]
+    now=pd.Timestamp.now(tz='UTC')
+    idx=pd.to_datetime(d.index,utc=True)
+    duration={'1h':pd.Timedelta(hours=1),'1d':pd.Timedelta(days=1),'1wk':pd.Timedelta(days=7)}[i]
+    return d.loc[idx+duration<=now]
 
 def send(message):
     token=os.environ['TELEGRAM_BOT_TOKEN']; chat=os.environ['TELEGRAM_CHAT_ID']
@@ -69,56 +71,58 @@ def fetch(s, cat, period, interval):
             pass
     return None,None,None
 
+
 def main():
-    path=Path('alert_state.json'); state=json.loads(path.read_text()) if path.exists() else {}
+    path=Path('alert_state.json')
+    state=json.loads(path.read_text()) if path.exists() else {}
     universe=[(cat,s) for cat,ss in ASSETS.items() for s in ss.split()]
-    # Rotate through four batches to limit requests; each title roughly hourly.
-    batch=int(time.time()//900)%4; universe=universe[batch::4]
-    successes=0; candidates=[]; failed=0; stale=0; rejected=0; duplicate=0; fallback=0; sent=0; history=[]
-    for cat,s in universe:
-        for h in ('Βραχυπρόθεσμα','Μεσοπρόθεσμα'):
+    batch=int(state.get('_next_batch',0))%4
+    stats=dict(analyses=0,failed=0,stale=0,rejected=0,watch=0,sent=0,fallback=0)
+    candidates=[]
+    now=pd.Timestamp.now(tz='UTC')
+    for cat,s in universe[batch::4]:
+        for h,(period,i,f,l,_) in H.items():
             try:
-                p,i,f,l,_=H[h]; raw,unit,source=fetch(s,cat,p,i)
-                if raw is None:
-                    failed+=1; print(f'No usable data: {s} {h}'); continue
-                fallback+=int(source!=s)
-                d=closed(raw,i); z=indicators(d,f,l)
-                if len(z)<21:
-                    failed+=1; print(f'Insufficient indicators: {s} {h}'); continue
+                raw,unit,source=fetch(s,cat,period,i)
+                if raw is None: raise ValueError('missing prices')
+                z=indicators(closed(raw,i),f,l)
+                if len(z)<21: raise ValueError('insufficient history')
                 x=z.iloc[-1]; price=float(x['Τιμή']); atr=float(x.ATR)
-                if not np.isfinite(price) or price<=0 or not np.isfinite(atr) or atr<=0:
-                    failed+=1; continue
-                stamp=pd.Timestamp(z.index[-1]); stamp=stamp.tz_localize('UTC') if stamp.tzinfo is None else stamp.tz_convert('UTC'); age=(pd.Timestamp.now(tz='UTC')-stamp).total_seconds()/3600
-                successes+=1
-                if age<0 or age>(3 if i=='1h' else 36): stale+=1; continue
+                if not np.isfinite(price) or price<=0 or not np.isfinite(atr) or atr<=0: raise ValueError('invalid prices')
+                stamp=pd.to_datetime(z.index[-1],utc=True)
+                age=(now-stamp).total_seconds()/3600
+                stats['analyses']+=1; stats['fallback']+=int(source!=s)
+                # Daily and weekly bars use conservative calendar-age bounds, not live quotes.
+                limit={'1h':3,'1d':36 if cat=='Crypto' else 120,'1wk':240}[i]
+                if age<0 or age>limit: stats['stale']+=1; continue
                 r=dict(h=h,price=price,atr=atr,risk=atr/price*100,score=float(x.Score),rsi=float(x.RSI),trend=price>x['ΜΟ αργός'],macd=x.MACD>0,volume=float(x['Όγκος']))
                 status,lo,hi=timing(r,z)
-                if not signal(r).startswith('🟢') or not status.startswith(('Επιβεβαιωμένη','Ζώνη εισόδου')): rejected+=1; continue
-                if not lo<=price<=hi: rejected+=1; continue
-                key=s+'|'+h; previous=state.get(key,{}); now=time.time()
-                if previous.get('bar')==str(stamp) or now-previous.get('sent',0)<86400: duplicate+=1; continue
-                message=f'🟢 Δοκιμαστικό τεχνικό σήμα\n{NAMES.get(s,s)} ({s}) · {cat}\nΠηγή: Yahoo Finance {source}\n{h}\nΤιμή κλεισίματος: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {price-2*atr:.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\n{status}\nΈλεγξε τρέχουσα τιμή και διαθεσιμότητα στη Revolut. Μη επικυρωμένο σήμα, για εικονική δοκιμή.'
+                if h=='Μακροπρόθεσμα':
+                    stats['watch']+=int(signal(r).startswith('🟢')); continue
+                if not signal(r).startswith('🟢') or not status.startswith(('Επιβεβαιωμένη','Ζώνη εισόδου')) or not lo<=price<=hi:
+                    stats['rejected']+=1; continue
+                # Avoid actionable alerts from closed equity sessions: require a recent hourly bar.
+                if cat!='Crypto':
+                    recent,_,_=fetch(s,cat,'1mo','1h')
+                    if recent is None or closed(recent,'1h').empty or (now-pd.to_datetime(closed(recent,'1h').index[-1],utc=True)).total_seconds()>7200: continue
+                key=s+'|'+h
+                if state.get(key,{}).get('bar')==str(stamp) or time.time()-state.get(key,{}).get('sent',0)<86400: continue
+                message=f'🟢 V7 — Τεχνικό σήμα για εικονική δοκιμή\n{NAMES.get(s,s)} ({s}) · {cat}\n{h} · Yahoo Finance {source}\nΚλείσιμο: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {max(0,price-2*atr):.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\nΈλεγξε νέα τιμή και διαθεσιμότητα στη Revolut. Δεν είναι εντολή αγοράς.'
                 candidates.append((r['score'],key,str(stamp),message))
-            except Exception as e: failed+=1; print(f'Skipped {s} {h}: {type(e).__name__}')
+            except Exception as e:
+                stats['failed']+=1; print(f'Skipped {s} {h}: {type(e).__name__}')
     for _,key,bar,message in sorted(candidates,reverse=True)[:5]:
-        send(message); sent+=1; state[key]={'bar':bar,'sent':time.time()}; history.append({'key':key,'bar':bar,'message':message}); path.write_text(json.dumps(state))
-    path.write_text(json.dumps(state)); print(f'Completed {successes} analyses; {len(candidates)} candidates')
-    from zoneinfo import ZoneInfo
-    now_local=pd.Timestamp.now(tz=ZoneInfo('Europe/Athens'))
-    day=str(now_local.date())
-    stats={'analyses':successes,'failed':failed,'stale':stale,'rejected':rejected,'duplicate':duplicate,'fallback':fallback,'sent':sent}
-    daily=state.get('_daily',{})
-    if daily.get('day')!=day: daily={'day':day,'counts':{},'reported':False}
-    for k,v in stats.items(): daily['counts'][k]=daily['counts'].get(k,0)+v
-    state['_daily']=daily
-    state['_history']=(state.get('_history',[])+history)[-500:]
-    summary='\n'.join(f'{k}: {v}' for k,v in stats.items())
+        send(message); stats['sent']+=1; state[key]={'bar':bar,'sent':time.time()}
+        state['_history']=(state.get('_history',[])+[dict(key=key,bar=bar,message=message)])[-500:]
+        path.write_text(json.dumps(state,ensure_ascii=False))
+    state['_next_batch']=(batch+1)%4
+    local=pd.Timestamp.now(tz='Europe/Athens'); day=str(local.date())
+    summary='📊 Investment Scanner V7 — Σύνοψη τελευταίας σάρωσης\n'+f'Ομάδα: {batch+1}/4\n'+'\n'.join(f'{label}: {stats[k]}' for k,label in [('analyses','Αναλύσεις'),('failed','Αποτυχίες'),('stale','Παλαιά δεδομένα'),('rejected','Απορρίψεις'),('watch','Μακροπρόθεσμα προς έρευνα'),('fallback','Εναλλακτικό USD'),('sent','Σήματα')])
     print(summary)
-    if os.getenv('SCAN_TEST')=='true' or (now_local.hour>=21 and not daily['reported']):
-        c=stats if os.getenv('SCAN_TEST')=='true' else daily['counts']
-        send('📊 Investment Scanner V6.1 — '+('Δοκιμή σάρωσης' if os.getenv('SCAN_TEST')=='true' else 'Ημερήσια ενημέρωση')+f'\nΑναλύσεις: {c["analyses"]}\nΑποτυχίες: {c["failed"]}\nΠαλαιά δεδομένα: {c["stale"]}\nΑπορρίψεις κριτηρίων: {c["rejected"]}\nΕναλλακτικό USD: {c["fallback"]}\nΣήματα που στάλθηκαν: {c["sent"]}')
-        if os.getenv('SCAN_TEST')!='true': daily['reported']=True
-    path.write_text(json.dumps(state))
-    if not successes: raise RuntimeError('No market data available')
+    if os.getenv('SCAN_TEST')=='true' or (local.hour>=8 and state.get('_morning')!=day):
+        send(summary)
+        if os.getenv('SCAN_TEST')!='true': state['_morning']=day
+    path.write_text(json.dumps(state,ensure_ascii=False))
+    if not stats['analyses']: raise RuntimeError('No market data available')
 
 if __name__=='__main__': main()
