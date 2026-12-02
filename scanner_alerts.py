@@ -4,6 +4,8 @@ import pandas as pd
 import numpy as np
 import yfinance as yf
 
+from revolut import availability, availability_catalog, cost_estimate, market_session, session_closes
+
 ASSETS={'Μετοχές': 'AAPL MSFT NVDA AMZN GOOGL TSLA META AMD KO JPM AVGO ORCL CRM ADBE NFLX INTC QCOM TXN MU ARM ASML TSM IBM CSCO NOW PLTR UBER SHOP SPOT SNOW PANW CRWD NET DDOG MDB TEAM ZS FTNT WDAY SAP DELL HPQ HPE SMCI AMAT LRCX KLAC ADI MRVL NXPI ON MCHP WMT COST TGT HD LOW MCD SBUX NKE DIS CMCSA PEP PG CL KMB MDLZ GIS K DPZ YUM CMG EL UL JNJ PFE MRK ABBV LLY UNH CVS ABT TMO DHR BMY AMGN GILD VRTX REGN ISRG MDT SYK BSX BAC WFC C GS MS BLK SCHW V MA AXP PYPL COF USB PNC BRK-B XOM CVX COP SLB OXY EOG MPC VLO CAT DE GE HON RTX LMT NOC BA UPS FDX UNP CSX NSC GM F RIVN LCID SOFI HOOD RKLB ASTS IONQ RGTI HIMS DUOL ROKU SNAP PINS ETSY AFRM UPST CELH CAVA ELF', 'ETF': 'VWCE.DE SXR8.DE EUNL.DE VUSA.L VUAA.DE IUSQ.DE SPYI.DE IS3N.DE IWDA.L SWDA.L CSPX.L VWRL.L VWRL.AS VUSA.AS VUAA.L VHVE.L VFEA.L IEMA.L IUSN.DE ZPRV.DE ZPRX.DE IQQH.DE IQQQ.DE EXSA.DE EXS1.DE EUNK.DE MEUD.PA CNDX.L SXRV.DE IUIT.L IUIT.DE XDWT.DE XDWD.DE XMME.DE XESC.DE XG7S.DE EUNA.DE AGGH.L VAGF.DE IBGS.L IBTS.L IBCI.DE IUS3.DE IQQ0.DE IQQ6.DE IQQE.DE IQQP.DE ISPA.DE FUSD.L FUSI.DE', 'Crypto': 'BTC-EUR ETH-EUR SOL-EUR XRP-EUR ADA-EUR DOGE-EUR LINK-EUR AVAX-EUR BNB-EUR DOT-EUR LTC-EUR BCH-EUR XLM-EUR HBAR-EUR TRX-EUR TON-EUR SUI-EUR APT-EUR NEAR-EUR ATOM-EUR ALGO-EUR FIL-EUR ICP-EUR ETC-EUR UNI-EUR AAVE-EUR MKR-EUR LDO-EUR ARB-EUR OP-EUR POL-EUR INJ-EUR SEI-EUR TIA-EUR RUNE-EUR STX-EUR IMX-EUR GRT-EUR FET-EUR RENDER-EUR THETA-EUR VET-EUR EGLD-EUR FLOW-EUR XTZ-EUR EOS-EUR KAVA-EUR MINA-EUR ZEC-EUR DASH-EUR XMR-EUR KSM-EUR COMP-EUR SNX-EUR CRV-EUR SUSHI-EUR YFI-EUR 1INCH-EUR BAT-EUR ZRX-EUR ENJ-EUR CHZ-EUR MANA-EUR SAND-EUR AXS-EUR GALA-EUR APE-EUR PEPE-EUR SHIB-EUR BONK-EUR FLOKI-EUR WIF-EUR BOME-EUR JUP-EUR PYTH-EUR JTO-EUR ORDI-EUR SATS-EUR WLD-EUR STRK-EUR ZK-EUR ZRO-EUR ENA-EUR ONDO-EUR PENDLE-EUR ETHFI-EUR EIGEN-EUR WOO-EUR DYDX-EUR GMX-EUR CAKE-EUR RPL-EUR LPT-EUR AUDIO-EUR ANKR-EUR SKL-EUR COTI-EUR BAND-EUR API3-EUR UMA-EUR OCEAN-EUR NMR-EUR BAL-EUR LRC-EUR ENS-EUR MASK-EUR ACH-EUR AMP-EUR STORJ-EUR GLM-EUR SFP-EUR C98-EUR MAGIC-EUR RARE-EUR BLUR-EUR LOOKS-EUR ILV-EUR YGG-EUR RON-EUR PIXEL-EUR PORTAL-EUR BIGTIME-EUR PRIME-EUR BEAM-EUR SUPER-EUR ASTR-EUR ROSE-EUR CKB-EUR ONE-EUR ZIL-EUR IOTA-EUR QTUM-EUR NEO-EUR GAS-EUR ICX-EUR WAVES-EUR AR-EUR KDA-EUR RVN-EUR ERG-EUR HNT-EUR MOBILE-EUR AKT-EUR DYM-EUR SAGA-EUR ALT-EUR MANTA-EUR METIS-EUR CFX-EUR CORE-EUR AXL-EUR WAXP-EUR', 'Εμπορεύματα': 'IGLN.L SGLN.L 4GLD.DE SGLD.L PHAU.L PHAG.L SSLN.L CRUD.L NGAS.L AIGC.L'}
 
 H={'Βραχυπρόθεσμα':('1mo','1h',12,48,24),'Μεσοπρόθεσμα':('2y','1d',20,50,20),'Μακροπρόθεσμα':('5y','1wk',20,52,12)}
@@ -145,28 +147,25 @@ def paper_summary(book):
     return (f'\n\n📈 Εικονικό χαρτοφυλάκιο V9.1\nΜετρητά: {book["cash"]:.2f} €\nΕνδεικτική αξία: {equity:.2f} €\nΑνοικτές: {sum(p["status"]=="open" for p in book["positions"].values())}\nΣε αναμονή: {sum(p["status"]=="pending" for p in book["positions"].values())}\nΚλεισμένες: {len(closed_trades)}\nΚαθαρό πραγματοποιημένο αποτέλεσμα: {sum(x["pnl"] for x in closed_trades):+.2f} €\nΕπιτυχία: '+(f'{wins/len(closed_trades):.1%}' if closed_trades else '—'))
 
 def market_status(cat, source):
-    if cat == 'Crypto':
-        return '24/7 (όχι επιβεβαίωση Revolut)', True
-    try:
-        import exchange_calendars as xc
-        suffix=source.rsplit('.',1)[-1] if '.' in source else ''
-        exchange={'DE':'XETR','L':'XLON','AS':'XAMS','PA':'XPAR'}.get(suffix,'XNYS' if cat=='Μετοχές' and not suffix else None)
-        if exchange is None: return 'Άγνωστο χρηματιστήριο', False
-        cal=xc.get_calendar(exchange)
-        minute=pd.Timestamp.now(tz='UTC').floor('min')
-        return ('Ανοιχτή',True) if cal.is_open_on_minute(minute) else ('Κλειστή · επόμενο άνοιγμα '+str(cal.next_open(minute).tz_convert('Europe/Athens')),False)
-    except Exception:
-        return 'Ωράριο μη επιβεβαιωμένο',False
+    return market_session(cat, source, pd.Timestamp.now(tz='UTC'))[:2]
+
 
 def revolut_details(symbol, price, atr):
-    availability='Είχε επιβεβαιωθεί χειροκίνητα — έλεγξε ξανά' if symbol=='SUSHI-EUR' else 'Μη επιβεβαιωμένο'
-    qty=100/1.005/price
-    target=qty*(price+3*atr)*.995-100
-    stop=qty*max(0,price-2*atr)*.995-100
-    return (f'\nRevolut: {availability}'
-            f'\nΕικονικά 100 € · υπόθεση κόστους 0,5% ανά πλευρά'
-            f'\nΣτόχος καθαρά: {target:+.2f} € · Stop: {stop:+.2f} €'
-            '\nΌχι πραγματική χρέωση Standard. Έλεγξε προμήθεια, spread και FX στην εφαρμογή.')
+    # The paper portfolio retains its existing simulated fee model.
+    qty = 100 / 1.005 / price
+    target = qty * (price + 3 * atr) * .995 - 100
+    stop = qty * max(0, price - 2 * atr) * .995 - 100
+    return (f'\nΠροσομοίωση (0,5% ανά πλευρά) · Στόχος καθαρά: {target:+.2f} €'
+            f' · Stop: {stop:+.2f} €')
+
+
+def live_session_price(raw, opening, now):
+    closes = session_closes(raw, opening, now)
+    if closes.empty or now - pd.to_datetime(closes.index[-1], utc=True) > pd.Timedelta(hours=2):
+        return None
+    price = float(closes.iloc[-1])
+    return price if np.isfinite(price) and price > 0 else None
+
 
 def main():
     path=Path('alert_state.json')
@@ -174,6 +173,7 @@ def main():
     universe=[(cat,s) for cat,ss in ASSETS.items() for s in ss.split()]
     batch=int(state.get('_next_batch',0))%4
     stats=dict(analyses=0,failed=0,stale=0,rejected=0,watch=0,sent=0,fallback=0)
+    catalog = availability_catalog()
     rates=fx_rates()
     book=paper_update(state,rates)
     path.write_text(json.dumps(state,ensure_ascii=False))
@@ -204,8 +204,12 @@ def main():
     base=[(cat,s,h) for cat,s in universe[batch::4] for h in H]
     active=sorted(((k,v) for k,v in tracked.items() if time.time()-v.get('seen',0)<86400),key=lambda kv:kv[1].get('checked',0))[:12]
     extra=[(v['cat'],k.split('|')[0],k.split('|')[1]) for k,v in active]
-    for cat,s,h in dict.fromkeys([(v['cat'],k.split('|')[0],k.split('|')[1]) for k,v in list(waiting.items())[:12]]+extra+base):
+    for cat,s,h in dict.fromkeys([(v['cat'],k.split('|')[0],k.split('|')[1]) for k,v in sorted(waiting.items(), key=lambda item: item[1].get('checked', 0))[:12]]+extra+base):
             period,i,f,l,_=H[h]
+            key = s + '|' + h
+            pending = waiting.get(key)
+            if pending is not None:
+                pending['checked'] = time.time()
             try:
                 raw,unit,source=fetch(s,cat,period,i)
                 if raw is None: raise ValueError('missing prices')
@@ -218,10 +222,15 @@ def main():
                 stats['analyses']+=1; stats['fallback']+=int(source!=s)
                 # Daily and weekly bars use conservative calendar-age bounds, not live quotes.
                 limit={'1h':3,'1d':36 if cat=='Crypto' else 120,'1wk':240}[i]
-                if age<0 or age>limit: stats['stale']+=1; continue
+                if age < 0: stats['stale'] += 1; continue
                 r=dict(h=h,price=price,atr=atr,risk=atr/price*100,score=float(x.Score),rsi=float(x.RSI),trend=price>x['ΜΟ αργός'],macd=x.MACD>0,volume=float(x['Όγκος']))
                 status,lo,hi=timing(r,z)
-                key=s+'|'+h
+                eligible = (signal(r).startswith('🟢')
+                            and status.startswith(('Επιβεβαιωμένη', 'Ζώνη εισόδου'))
+                            and lo is not None and hi is not None and lo <= price <= hi)
+                if pending is None and age > limit:
+                    stats['stale'] += 1
+                    continue
                 previous_watch=key in tracked
                 if previous_watch: tracked[key]['checked']=time.time()
                 for record in state.get('_paper',[]):
@@ -236,34 +245,60 @@ def main():
                         stats['watch']+=1
                         watchlist.append((r['score'],cat,f"🔵 {label(s,source)} ({source}) · {h}\nΚλείσιμο: {price:.6g} {unit} · Score {r['score']:.0f}\nΜπάρα UTC: {stamp}\nΘετική τεχνική εικόνα — απαιτείται θεμελιώδης έλεγχος."+details(price,None,None,unit,source)))
                     continue
-                if not signal(r).startswith('🟢') or not status.startswith(('Επιβεβαιωμένη','Ζώνη εισόδου')) or not lo<=price<=hi:
+                market, opened, opening = market_session(cat, source, now)
+                broker = f'Revolut: {availability(s, catalog)}\n{cost_estimate(cat, 100)}'
+                reopened = pending is not None
+                if reopened and not opened:
+                    continue
+                if not eligible and not reopened:
                     stats['rejected']+=1
                     if signal(r).startswith('🟢') and lo is not None and hi is not None:
                         reason=status if not status.startswith('Επιβεβαιωμένη') else 'Διάσπαση εκτός ενδεικτικής ζώνης — αναμονή'
                         watchlist.append((r['score'],cat,f"🟡 {label(s,source)} ({source}) · {h}\nΚλείσιμο: {price:.6g} {unit} · Score {r['score']:.0f}\nΖώνη αναφοράς: {lo:.6g}–{hi:.6g} {unit}\nΜπάρα UTC: {stamp}\n{reason}"+details(price,lo,hi,unit,source)))
                     continue
-                market,opened=market_status(cat,source)
                 if not opened:
-                    if key not in waiting:
-                        send(f'🟡 V9.1 — {s}: {market}\nΑναμονή νέου ελέγχου.')
-                        waiting[key]={'cat':cat,'seen':time.time()}
+                    if opening is not None and state.get(key, {}).get('bar') != str(stamp):
+                        send(f'🟡 V9.2 — {s}: {market}\nΣήμα σε αναμονή πρώτης κλεισμένης ωριαίας μπάρας.\n{broker}')
+                        waiting[key] = dict(cat=cat, seen=time.time(), source=source,
+                                            unit=unit, lo=lo, hi=hi)
+                        path.write_text(json.dumps(state, ensure_ascii=False))
                     continue
-                reopened=key in waiting
-                # Avoid actionable alerts from closed equity sessions: require a recent hourly bar.
-                if cat!='Crypto':
-                    recent,_,_=fetch(s,cat,'1mo','1h')
-                    if recent is None or closed(recent,'1h').empty or (now-pd.to_datetime(closed(recent,'1h').index[-1],utc=True)).total_seconds()>7200:
-                        stats['rejected']+=1; continue
-                key=s+'|'+h
-                if state.get(key,{}).get('bar')==str(stamp) or time.time()-state.get(key,{}).get('sent',0)<86400: continue
-                message=f'🟢 V9.1 — Τεχνικό σήμα για εικονική δοκιμή\n{label(s,source)} ({source}) · {cat}\n{h} · Yahoo Finance {source}\nΚλείσιμο: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {max(0,price-2*atr):.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\nΈλεγξε νέα τιμή και διαθεσιμότητα στη Revolut. Δεν είναι εντολή αγοράς.'
-                message+=details(price,lo,hi,unit,source)+f'\nΑγορά: {market}'+revolut_details(s,price,atr)
-                if reopened: message='Επανέλεγχος μετά το άνοιγμα\n'+message
+                live_price = price
+                if cat != 'Crypto':
+                    recent, recent_unit, recent_source = (raw, unit, source) if i == '1h' else fetch(s,cat,'1mo','1h')
+                    if recent is None or recent_unit != unit or recent_source != source:
+                        continue
+                    live_price = live_session_price(recent, opening, now)
+                    if live_price is None:
+                        continue
+                if reopened:
+                    original_matches = (
+                        pending.get('source') == source and pending.get('unit') == unit
+                        and pending['lo'] <= live_price <= pending['hi']
+                    ) if 'source' in pending else True
+                    valid = eligible and age <= limit and lo <= live_price <= hi and original_matches
+                    if not valid:
+                        send(f'🔴 V9.2 — {s}: σήμα μη έγκυρο μετά το άνοιγμα.\n{market}'
+                             f'\nΩριαίο κλείσιμο: {live_price:.6g} {unit}'
+                             f'\nΚριτήρια ή ζώνη εισόδου εκτός ορίων.\n{broker}')
+                        waiting.pop(key)
+                        path.write_text(json.dumps(state, ensure_ascii=False))
+                        continue
+                elif not lo <= live_price <= hi:
+                    continue
+                if not reopened and (state.get(key,{}).get('bar') == str(stamp)
+                                     or time.time()-state.get(key,{}).get('sent',0) < 86400):
+                    continue
+                message=f'🟢 V9.2 — Τεχνικό σήμα για εικονική δοκιμή\n{label(s,source)} ({source}) · {cat}\n{h} · Yahoo Finance {source}\nΚλείσιμο: {price:.6g} {unit}\nΖώνη: {lo:.6g}–{hi:.6g} {unit}\nScore: {r["score"]:.0f}/100\nStop αναφοράς: {max(0,price-2*atr):.6g} · Στόχος: {price+3*atr:.6g} {unit}\nΜπάρα UTC: {stamp}\nΈλεγξε νέα τιμή και διαθεσιμότητα στη Revolut. Δεν είναι εντολή αγοράς.'
+                message+=details(price,lo,hi,unit,source)+f'\nΑγορά: {market}\n{broker}'+revolut_details(s,price,atr)
+                if reopened: message=f'Έγκυρο μετά το άνοιγμα · ωριαίο κλείσιμο {live_price:.6g} {unit}\n'+message
                 if previous_watch: message='🟡 → 🟢 Επανέλεγχος λίστας παρακολούθησης\n'+message
                 candidates.append((r['score'],key,str(stamp),message,dict(key=key,source=source,unit=unit,price=price,bar=str(stamp),lo=lo,hi=hi,stop=max(0,price-2*atr),target=price+3*atr)))
             except Exception as e:
                 stats['failed']+=1; audit(state,'error',s+'|'+h,reason=type(e).__name__); print(f'Skipped {s} {h}: {type(e).__name__}')
-    for _,key,bar,message,record in sorted(candidates,key=lambda x:x[0],reverse=True)[:5]:
+    for _,key,bar,message,record in sorted(
+        candidates, key=lambda x: (x[1] in waiting, x[0]), reverse=True
+    )[:5]:
         if record['unit'] in rates and book['cash']>=100 and len(book['positions'])<10 and not any(k.split('|')[0]==key.split('|')[0] for k in book['positions']):
             book['cash']-=100
             book['positions'][key]=dict(record,status='pending',budget=100.0,after=str(pd.Timestamp.now(tz='UTC')),last='1970-01-01T00:00:00+00:00')
@@ -279,7 +314,7 @@ def main():
     state['_names']=names
     state['_next_batch']=(batch+1)%4
     local=pd.Timestamp.now(tz='Europe/Athens'); day=str(local.date())
-    summary='📊 Investment Scanner V9.1 — Σύνοψη τελευταίας σάρωσης\n'+f'Ομάδα: {batch+1}/4\n'+'\n'.join(f'{label}: {stats[k]}' for k,label in [('analyses','Αναλύσεις'),('failed','Αποτυχίες'),('stale','Παλαιά δεδομένα'),('rejected','Απορρίψεις'),('watch','Μακροπρόθεσμα προς έρευνα'),('fallback','Εναλλακτικό USD'),('sent','Σήματα')])
+    summary='📊 Investment Scanner V9.2 — Σύνοψη τελευταίας σάρωσης\n'+f'Ομάδα: {batch+1}/4\n'+'\n'.join(f'{label}: {stats[k]}' for k,label in [('analyses','Αναλύσεις'),('failed','Αποτυχίες'),('stale','Παλαιά δεδομένα'),('rejected','Απορρίψεις'),('watch','Μακροπρόθεσμα προς έρευνα'),('fallback','Εναλλακτικό USD'),('sent','Σήματα')])
     summary+=f'\nΛίστα παρακολούθησης: {len(state["_tracked"])}\nΚαταγεγραμμένα σήματα: {len(state.get("_paper",[]))}'
     summary+=paper_summary(book)
     print(summary)
