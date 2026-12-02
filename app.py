@@ -2,8 +2,12 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 import numpy as np
-st.set_page_config(page_title='Investment Scanner V4',layout='centered')
-st.title('Investment Scanner V4.0')
+from revolut import availability, availability_catalog, cost_estimate, market_session
+from scanner_alerts import fetch as fetch_with_currency, indicators as scanner_indicators
+from scanner_alerts import closed as scanner_closed, live_session_price, timing
+
+st.set_page_config(page_title='Investment Scanner V9.2',layout='centered')
+st.title('Investment Scanner V9.2')
 st.caption('Ανεξάρτητη έρευνα • όχι σύνδεση με Revolut • όχι σύσταση αγοράς')
 ASSETS={'Μετοχές': 'AAPL MSFT NVDA AMZN GOOGL TSLA META AMD KO JPM AVGO ORCL CRM ADBE NFLX INTC QCOM TXN MU ARM ASML TSM IBM CSCO NOW PLTR UBER SHOP SPOT SNOW PANW CRWD NET DDOG MDB TEAM ZS FTNT WDAY SAP DELL HPQ HPE SMCI AMAT LRCX KLAC ADI MRVL NXPI ON MCHP WMT COST TGT HD LOW MCD SBUX NKE DIS CMCSA PEP PG CL KMB MDLZ GIS K DPZ YUM CMG EL UL JNJ PFE MRK ABBV LLY UNH CVS ABT TMO DHR BMY AMGN GILD VRTX REGN ISRG MDT SYK BSX BAC WFC C GS MS BLK SCHW V MA AXP PYPL COF USB PNC BRK-B XOM CVX COP SLB OXY EOG MPC VLO CAT DE GE HON RTX LMT NOC BA UPS FDX UNP CSX NSC GM F RIVN LCID SOFI HOOD RKLB ASTS IONQ RGTI HIMS DUOL ROKU SNAP PINS ETSY AFRM UPST CELH CAVA ELF', 'ETF': 'VWCE.DE SXR8.DE EUNL.DE VUSA.L VUAA.DE IUSQ.DE SPYI.DE IS3N.DE EIMI.L IWDA.L SWDA.L CSPX.L VWRL.L VWRL.AS VUSA.AS VUAA.L VHVE.L VFEA.L IEMA.L IUSN.DE ZPRV.DE ZPRX.DE IQQH.DE IQQQ.DE EXSA.DE EXS1.DE EUNK.DE MEUD.PA CNDX.L SXRV.DE IUIT.L IUIT.DE XDWT.DE XDWD.DE XMME.DE XESC.DE XG7S.DE EUNA.DE AGGH.L VAGF.DE VAGE.L IBGS.L IBTS.L IBCI.DE IUS3.DE IQQ0.DE IQQ6.DE IQQE.DE IQQP.DE ISPA.DE FUSD.L FUSI.DE', 'Crypto': 'BTC-EUR ETH-EUR SOL-EUR XRP-EUR ADA-EUR DOGE-EUR LINK-EUR AVAX-EUR BNB-EUR DOT-EUR LTC-EUR BCH-EUR XLM-EUR HBAR-EUR TRX-EUR TON-EUR SUI-EUR APT-EUR NEAR-EUR ATOM-EUR ALGO-EUR FIL-EUR ICP-EUR ETC-EUR UNI-EUR AAVE-EUR MKR-EUR LDO-EUR ARB-EUR OP-EUR POL-EUR INJ-EUR SEI-EUR TIA-EUR RUNE-EUR STX-EUR IMX-EUR GRT-EUR FET-EUR RENDER-EUR THETA-EUR VET-EUR EGLD-EUR FLOW-EUR XTZ-EUR EOS-EUR KAVA-EUR MINA-EUR ZEC-EUR DASH-EUR XMR-EUR KSM-EUR COMP-EUR SNX-EUR CRV-EUR SUSHI-EUR YFI-EUR 1INCH-EUR BAT-EUR ZRX-EUR ENJ-EUR CHZ-EUR MANA-EUR SAND-EUR AXS-EUR GALA-EUR APE-EUR PEPE-EUR SHIB-EUR BONK-EUR FLOKI-EUR WIF-EUR BOME-EUR JUP-EUR PYTH-EUR JTO-EUR ORDI-EUR SATS-EUR WLD-EUR STRK-EUR ZK-EUR ZRO-EUR ENA-EUR ONDO-EUR PENDLE-EUR ETHFI-EUR EIGEN-EUR WOO-EUR DYDX-EUR GMX-EUR CAKE-EUR RPL-EUR LPT-EUR AUDIO-EUR ANKR-EUR SKL-EUR COTI-EUR BAND-EUR API3-EUR UMA-EUR OCEAN-EUR NMR-EUR BAL-EUR LRC-EUR ENS-EUR MASK-EUR ACH-EUR AMP-EUR STORJ-EUR GLM-EUR SFP-EUR C98-EUR MAGIC-EUR RARE-EUR BLUR-EUR LOOKS-EUR ILV-EUR YGG-EUR RON-EUR PIXEL-EUR PORTAL-EUR BIGTIME-EUR PRIME-EUR BEAM-EUR SUPER-EUR ASTR-EUR ROSE-EUR CKB-EUR ONE-EUR ZIL-EUR IOTA-EUR QTUM-EUR NEO-EUR GAS-EUR ICX-EUR WAVES-EUR AR-EUR KDA-EUR RVN-EUR ERG-EUR HNT-EUR MOBILE-EUR AKT-EUR DYM-EUR SAGA-EUR ALT-EUR MANTA-EUR METIS-EUR CFX-EUR CORE-EUR AXL-EUR WAXP-EUR', 'Εμπορεύματα': 'IGLN.L SGLN.L 4GLD.DE SGLD.L PHAU.L PHAG.L SSLN.L CRUD.L NGAS.L AIGC.L'}
 H={'Βραχυπρόθεσμα':('1mo','1h',12,48,24),'Μεσοπρόθεσμα':('2y','1d',20,50,20),'Μακροπρόθεσμα':('5y','1wk',20,52,12)}
@@ -66,7 +70,7 @@ if 'scan' in st.session_state:
     st.write(f'Επιτυχείς αναλύσεις: {len(rows)} · Αποτυχίες: {len(errors)} · Θετικές στο φίλτρο: {len(positives)}')
     only=st.checkbox('Μόνο θετικές ενδείξεις',value=False)
     if only: filtered=positives
-    st.caption('Η διαθεσιμότητα στη Revolut δεν έχει επιβεβαιωθεί. Η βαθμολογία δεν είναι πιθανότητα κέρδους.')
+    catalog = availability_catalog()
     group=st.selectbox('Ομαδοποίηση αποτελεσμάτων',['Ανά κατηγορία και ορίζοντα','Συνολική κατάταξη'])
     top=st.slider('Μέγιστες κάρτες ανά ομάδα',1,10,3)
     ranked=sorted(filtered,key=lambda r:r['score'],reverse=True)
@@ -76,6 +80,8 @@ if 'scan' in st.session_state:
     for r in ranked:
         with st.container(border=True):
             st.markdown(f"**{NAMES.get(r['symbol'],r['symbol'])} ({r['symbol']}) · {r['cat']}**"); st.subheader(signal(r)); st.caption('Έλεγχος: '+('θετική τάση' if r['trend'] else 'αρνητική τάση')+' · '+('θετικός MACD' if r['macd'] else 'αρνητικός MACD')+' · '+('RSI εντός ορίων' if 45<=r['rsi']<=70 else 'RSI εκτός ορίων')+' · '+('επαρκής σχετικός όγκος' if r['volume']>=0.8 else 'χαμηλός ή άγνωστος όγκος'));  st.caption(r['h']+' · '+r['date']); a,b=st.columns(2); a.metric('Score',f"{r['score']:.0f}/100"); b.metric('Τιμή',f"{r['price']:.5g} {r['currency']}"); st.progress(int(r['score'])); st.write(f"RSI {r['rsi']:.1f} · ATR/τιμή {r['risk']:.2f}% ανά μπάρα"); st.write(('Πάνω' if r['trend'] else 'Κάτω')+' από αργό ΜΟ · MACD '+('θετικός' if r['macd'] else 'αρνητικός')); st.caption('Σχετικός όγκος: '+(f"{r['volume']:.2f}×" if np.isfinite(r['volume']) else 'μη διαθέσιμος'))
+            market, _, _ = market_session(r['cat'], r['symbol'], pd.Timestamp.now(tz='UTC'))
+            st.caption(f"Αγορά: {market} · Revolut: {availability(r['symbol'], catalog)}")
             if r['h']=='Μακροπρόθεσμα': st.warning('Απαιτείται και θεμελιώδης έλεγχος πριν από μακροπρόθεσμη απόφαση.')
             with st.expander('Ενδεικτικά επίπεδα και κίνδυνος'):
                 st.write(f"Τιμή αναφοράς {r['price']:.5g} · Stop {max(0,r['price']-2*r['atr']):.5g} · Στόχος {r['price']+3*r['atr']:.5g}"); st.caption('Υποθετικά επίπεδα 2/3 ATR, όχι προβλέψεις. Stop δεν εγγυάται εκτέλεση. Η μεταβλητότητα δεν συγκρίνεται άμεσα μεταξύ διαφορετικών χρονικών μπαρών.')
@@ -83,7 +89,55 @@ if 'scan' in st.session_state:
         with st.expander('Αποτυχίες λήψης / μη διαθέσιμα σύμβολα'):
             st.write(errors)
     if rows:
-        st.download_button('Εξαγωγή CSV',pd.DataFrame(rows).to_csv(index=False).encode('utf-8-sig'),'scan.csv'); choice=st.selectbox('Αναλυτική επένδυση',list(charts)); r=next(x for x in rows if x['key']==choice); z=charts[choice]; st.line_chart(z[['Τιμή','ΜΟ γρήγορος','ΜΟ αργός']]); st.subheader('Θεμελιώδη στοιχεία / ειδήσεις')
+        st.download_button('Εξαγωγή CSV',pd.DataFrame(rows).to_csv(index=False).encode('utf-8-sig'),'scan.csv'); choice=st.selectbox('Αναλυτική επένδυση',list(charts)); r=next(x for x in rows if x['key']==choice); z=charts[choice]; st.line_chart(z[['Τιμή','ΜΟ γρήγορος','ΜΟ αργός']])
+        st.subheader('Revolut Standard')
+        st.write(availability(r['symbol'], catalog))
+        order_amount = st.number_input('Αξία εντολής πριν από την προμήθεια (€)', min_value=1.0, value=100.0)
+        st.write(cost_estimate(r['cat'], order_amount))
+        if r['h'] != 'Μακροπρόθεσμα' and st.button('Επανέλεγχος σήματος με νέα δεδομένα'):
+            now = pd.Timestamp.now(tz='UTC')
+            market, opened, opening = market_session(r['cat'], r['symbol'], now)
+            if not opened:
+                st.info(f'{market} · αναμονή συνεδρίας.')
+            else:
+                period, interval, fast, slow, _ = H[r['h']]
+                raw, unit, source = fetch_with_currency(r['symbol'], r['cat'], period, interval)
+                fresh = scanner_indicators(scanner_closed(raw, interval), fast, slow) if raw is not None else pd.DataFrame()
+                if len(fresh) < 21 or not np.isfinite(fresh.iloc[-1].ATR) or fresh.iloc[-1].ATR <= 0:
+                    st.info('Αναμονή επαρκών δεδομένων.')
+                else:
+                    last = fresh.iloc[-1]
+                    price = float(last['Τιμή'])
+                    if opening is None:
+                        current = price
+                    elif interval == '1h':
+                        current = live_session_price(raw, opening, now)
+                    else:
+                        hourly, hourly_unit, hourly_source = fetch_with_currency(r['symbol'], r['cat'], '1mo', '1h')
+                        current = (live_session_price(hourly, opening, now)
+                                   if hourly is not None and (hourly_unit, hourly_source) == (unit, source)
+                                   else None)
+                    age = now - pd.to_datetime(fresh.index[-1], utc=True)
+                    age_limit = 3 if interval == '1h' else 36 if r['cat'] == 'Crypto' else 120
+                    if current is None or not pd.Timedelta(0) <= age <= pd.Timedelta(hours=age_limit):
+                        st.info('Αναμονή πρόσφατης κλεισμένης μπάρας.')
+                    else:
+                        atr = float(last.ATR)
+                        latest = dict(h=r['h'], price=price, atr=atr, risk=atr/price*100,
+                                      score=float(last.Score), rsi=float(last.RSI),
+                                      trend=price > last['ΜΟ αργός'], macd=last.MACD > 0,
+                                      volume=float(last['Όγκος']))
+                        status, lo, hi = timing(latest, fresh)
+                        valid = (signal(latest).startswith('🟢')
+                                 and status.startswith(('Επιβεβαιωμένη', 'Ζώνη εισόδου'))
+                                 and lo is not None and hi is not None
+                                 and lo <= price <= hi and lo <= current <= hi)
+                        st.write(f'{market} · Κλείσιμο {current:.6g} {unit}')
+                        if valid:
+                            st.success('Το τεχνικό σήμα πληροί τα τρέχοντα κριτήρια.')
+                        else:
+                            st.warning('Το τεχνικό σήμα δεν πληροί τα τρέχοντα κριτήρια.')
+        st.subheader('Θεμελιώδη στοιχεία / ειδήσεις')
         if st.button('Φόρτωση στοιχείων και ειδήσεων'):
             try:
                 d=info(r['symbol']); st.write({k:d.get(k) for k in ['marketCap','currency','trailingPE','forwardPE','priceToBook','expenseRatio'] if d.get(k) is not None}); st.caption('Χαμηλή τιμή ή P/E δεν σημαίνει υποτίμηση. Τα στοιχεία μπορεί να λείπουν.')

@@ -22,9 +22,11 @@ jobs:
           path: alert_state.json
           key: alert-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: alert-state-
-      - run: pip install yfinance pandas numpy exchange-calendars
+      - run: pip install yfinance pandas numpy "exchange-calendars>=4.5,<5"
+      - run: python -m unittest discover -s tests
       - run: python scanner_alerts.py
         env:
+          REVOLUT_AVAILABILITY: ${{ vars.REVOLUT_AVAILABILITY }}
           SCAN_TEST: ${{ github.event_name == 'workflow_dispatch' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
